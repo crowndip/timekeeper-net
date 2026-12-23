@@ -112,13 +112,26 @@ auto-merge workflow enforces "checks passed" itself.
 
 ## One-time human setup (then zero touch)
 
-1. Revoke the PAT embedded in the local git remote URL; use `gh auth login`. (open)
-2. Create the GitHub App (contents + pull requests: write), install it on both repos, store
-   App ID + private key as Actions secrets; place a key for the watchdog on the server.
-3. Create the private GitOps repo; push the scaffold.
-4. Create heartbeat checks; store the ping URLs as secrets.
-5. In Portainer: create the Git stack on `production` with env vars (DB_PASSWORD,
-   ADMIN_PASSWORD, LIMIT_ADMIN_PASSWORD, TZ).
+Done 2026-12-23 (via browser):
+- timekeeper-net: private vulnerability reporting, dependency graph, Dependabot alerts +
+  malware alerts + security updates, CodeQL default setup, secret scanning push protection
+  (was already on); default `GITHUB_TOKEN` = read-only; fork PR workflows need approval.
+- Private repo `crowndip/timekeeper-gitops` created (empty), default `GITHUB_TOKEN` read-only.
+- GitHub App `crowndip-update-bot` (owner-only, no webhook). Permissions: contents RW,
+  pull requests RW, checks/actions/commit statuses/Dependabot alerts R. Its Client ID is
+  stored as Actions variable `BOT_CLIENT_ID` in both repos. Private key generated
+  (downloaded as .pem); App installed on timekeeper-net + timekeeper-gitops only.
+- Secret `BOT_PRIVATE_KEY` added to both repos, as Actions and Dependabot secrets.
+
+Remaining (owner only -- involves secrets):
+1. Revoke the PAT embedded in the local git remote URL; switch to `gh auth login`.
+2. Heartbeat checks (healthchecks.io or self-hosted); ping URLs as secrets.
+3. Portainer: Git stack on `timekeeper-gitops` / `production` with env vars (DB_PASSWORD,
+   ADMIN_PASSWORD, LIMIT_ADMIN_PASSWORD, TZ). Needs a read-only fine-grained token for
+   the private repo, scoped to timekeeper-gitops only.
+
+After phase A is pushed: ruleset on timekeeper-net `main` (no direct push, require CI),
+and "Require actions to be pinned to a full-length commit SHA".
 
 ## Implementation phases
 
