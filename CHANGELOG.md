@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Migrated all projects to .NET 10 (LTS, supported until Nov 2028).** .NET 8 reached end of support on 2026-11-10 and no longer receives security patches. Server Docker image now builds on `mcr.microsoft.com/dotnet/sdk:10.0` / `aspnet:10.0`; self-contained clients and tray apps now bundle the .NET 10 runtime. CI uses the .NET 10 SDK.
 - Microsoft.* / EF Core / Npgsql packages moved to 10.0.x; Serilog.AspNetCore and Serilog.Extensions.Hosting to 10.x; AspNetCore.HealthChecks.NpgSql to 9.x; Avalonia to 11.3.x.
+- **CI/release consolidated**: one tag workflow (`release.yml`) replaces three overlapping ones that raced to create the same release; it reruns the full CI, refuses tags that don't match the project version, and validates the published assets. The unused `server.tar.gz` asset is no longer published. The Windows client zip now includes `install-windows-client.ps1`/`uninstall-windows-client.ps1`. Dependabot added for NuGet, the Dockerfile and GitHub Actions. Build output (`build/`) is no longer committed.
 
 ### Security
 - Fixed vulnerable transitive `Tmds.DBus.Protocol` 0.20.0 (GHSA-xrw6-gwf8-vvr9) in the Linux tray/UI by moving to Avalonia 11.3 (pulls 0.21.3).

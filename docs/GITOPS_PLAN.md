@@ -1,96 +1,142 @@
-# GitOps Deployment Plan
+# Zero-Touch GitOps Deployment Plan
 
-Status: planned (2026-12-23). Step 1 (.NET 10 migration) in progress.
+Status (2026-12-23): planned. .NET 10 migration and CI consolidation done; next is phase A.
 
-## Goal
+## Requirements
 
-Deploy the server through a **private GitOps repo** linked to Portainer (Git-backed
-stack), and receive security updates as reviewed PRs. No custom registry image:
-the webservice image is built on the server at deploy time, from standard base
-images only.
+- Security fixes reach production **automatically, nightly**, with no human action.
+- Vulnerabilities are detected from the published databases directly (OSV.dev, GitHub
+  Advisory Database via NuGet audit, distro advisories via Trivy), not only via Dependabot.
+- Every change goes through PR → tests → automatic merge; production only receives what passed.
+- Nobody checks it daily: the system must **heal itself** (rollback) and **only alert on failure**.
+- Scope: the server stack. Client auto-update is out of scope for now (clients still get
+  automatic *releases*, just not automatic installation).
 
 ## Architecture
 
 ```
-timekeeper-net (this repo, public)         gitops repo (private)                Portainer
-──────────────────────────────────         ─────────────────────                ─────────
-source code                                stacks/timekeeper/compose.yml        Git stack, polls repo,
-Dependabot: NuGet                          stacks/timekeeper/Dockerfile   ──►   builds webservice on deploy
-tag → GitHub Release (client packages)     renovate.json                        (pull_policy: build)
+APP REPO  timekeeper-net (public)                GITOPS REPO (private)
+───────────────────────────────                  ─────────────────────
+Change sources:                                  02:00 nightly "bump" job:
+ • human work on any branch                       • latest app commit on main (all green)
+ • Dependabot PRs                                 • digests: dotnet sdk/aspnet:10.0, postgres:16, pgadmin
+ • 01:00 nightly vuln-scan job:                   • Ubuntu apt snapshot timestamp (OS package fixes)
+   OSV-Scanner + `dotnet list package             → opens PR only if something changed
+   --vulnerable --include-transitive`                         │
+   + lock-file refresh → fix PR                               ▼
+        │                                        CI on PR:
+        ▼                                         • build image exactly as the server will
+ CI on PR: build, all tests, docker build         • upgrade test: previous prod version + seeded DB
+        │ green                                     → new version on the same DB → /health
+        ▼                                         • Trivy scan: no fixable HIGH/CRITICAL
+ bot merges PR → main                                         │ green
+        │                                                     ▼
+ 01:30 nightly: if client code changed →          bot merges PR → main
+ auto-version tag → client release                            │
+                                                  04:00 nightly: fast-forward main → production
+                                                              │
+                                     SERVER                   ▼
+                                     Portainer polls `production` (5 min) → build + redeploy
+                                     watchdog: pre-deploy DB backup, post-deploy /health,
+                                     automatic rollback (image + DB) on failure
 ```
 
-### GitOps repo layout
+Worst case: a vulnerability published today is in production by 04:00 the next night.
+No change → no commit → no deploy.
 
+## Safety mechanisms
+
+| Risk | Mitigation |
+|---|---|
+| Bad dependency update breaks the app | Full test suite + upgrade smoke test against real Postgres before merge; red PRs never merge |
+| Tested image ≠ deployed image (built on server) | Fully pinned inputs: base images by digest, app by commit SHA, NuGet via `packages.lock.json` (locked mode), apt via Ubuntu snapshot timestamp. CI and server build from identical inputs |
+| Schema migration (EF `MigrateAsync` runs at startup) breaks existing data | CI upgrade test runs the new version against a DB created by the current production version |
+| Deploy fails on the server anyway | Watchdog: backup before deploy, health check after, auto-revert `production` + restore DB if the schema changed |
+| Automation silently stops (expired creds, broken workflow) | Dead-man's switch: every nightly job and the watchdog ping a heartbeat; a missing ping alerts |
+| Bot credentials leak | GitHub App (short-lived tokens, scoped to 2 repos, contents + PRs only); no long-lived PAT |
+| Upstream supply-chain compromise | Digest pinning, commit-SHA pinning, Actions pinned to SHAs (Dependabot keeps them fresh), 24 h minimum release age for non-security package versions |
+| Runaway auto-merges | Bot only merges PRs whose required checks all passed; promotion only fast-forwards (never force-pushes) |
+| Something needs a decision no machine can make | Alert (not a daily check): Postgres major upgrade, .NET major/EOL, rollback happened, update stuck red > 3 days |
+
+### Deliberate exceptions to "everything automatic"
+
+- **Postgres major versions (16→17)**: a new major cannot read the old data directory, so an
+  automatic bump is guaranteed downtime. The bot alerts ~6 months before EOL (16 is EOL Nov 2028).
+- **.NET major (10→11)**: needs a TFM change. Same: EOL alert ahead of time (.NET 10 EOL Nov 2028).
+- EOL dates are checked weekly from endoflife.date.
+
+Everything else (NuGet updates of any size that pass tests, base image digests, OS packages,
+Postgres/pgAdmin minor, GitHub Actions) is automatic.
+
+## Components
+
+### App repo (timekeeper-net)
+- **Branch ruleset on `main`** (free for public repos): no direct pushes, required check = CI.
+  Human work: push to any branch → `auto-pr.yml` opens a PR → CI → bot merges.
+- **`ci.yml`** (exists): build, tests, Docker build. Switch restore to locked mode.
+- **`packages.lock.json`** for all projects (`RestorePackagesWithLockFile`), so updates are
+  visible commits and builds are reproducible.
+- **Central Package Management** (`Directory.Packages.props`, transitive pinning on) so the
+  scanner can pin a vulnerable transitive package in one place.
+- **`security-scan.yml`** nightly 01:00: OSV-Scanner + NuGet audit → pin the first fixed
+  version of each vulnerable package; refresh lock files (`--force-evaluate`); open PR.
+- **`auto-merge.yml`**: on CI success for a PR from the bot, Dependabot or the owner → merge.
+- **`release.yml`**: version derived from tags (auto patch bump); nightly tag if client code
+  changed since the last tag; drop the hard-coded `<Version>` check.
+- Dependabot stays as a second source (also covers GitHub Actions).
+
+### GitOps repo (private)
 ```
-stacks/timekeeper/
-  compose.yml    # pinned images (tag@sha256), no secrets, no insecure defaults
-  Dockerfile     # ADDs timekeeper-net source at a pinned commit SHA and builds it
-renovate.json    # digest pins + regex manager for the app commit
-.github/workflows/validate.yml   # `docker compose config` on PRs
+stacks/timekeeper/compose.yml     # pinned digests; secrets only via Portainer env
+stacks/timekeeper/Dockerfile      # ADD app@<sha>, apt snapshot, locked restore
+stacks/timekeeper/watchdog/       # backup + health + rollback sidecar
+pins.json                         # single source of truth the bump job edits
+.github/workflows/bump.yml        # 02:00
+.github/workflows/ci.yml          # build, upgrade test, Trivy
+.github/workflows/auto-merge.yml
+.github/workflows/promote.yml     # 04:00 main → production (fast-forward only)
+.github/workflows/eol-check.yml   # weekly
 ```
+Private repos on GitHub Free have no branch protection; the bot is the only writer and the
+auto-merge workflow enforces "checks passed" itself.
 
-Dockerfile sketch:
+### Server
+- Portainer Git stack on `production`, polling every 5 min, standalone Docker (not Swarm).
+- Watchdog container: on a new deployment, `pg_dump` (kept 14 days, plus nightly), wait for
+  `/health` up to 5 min; on failure, revert `production` to the previous commit via the
+  GitHub App and restore the dump if the schema version changed; then alert.
 
-```dockerfile
-# syntax=docker/dockerfile:1
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:<digest> AS build
-ADD https://github.com/crowndip/timekeeper-net.git#<commit-sha> /repo
-WORKDIR /repo/src/ParentalControl.WebService
-RUN dotnet publish -c Release -o /app
+### Alerting (only on failure)
+- Heartbeat / dead-man's switch: healthchecks.io (free) or self-hosted ntfy / Uptime Kuma.
+- GitHub workflow failure emails (default).
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:<digest>
-RUN apt-get update && apt-get install -y curl tzdata && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY --from=build /app .
-EXPOSE 80
-ENTRYPOINT ["dotnet", "ParentalControl.WebService.dll"]
-```
+## One-time human setup (then zero touch)
 
-compose excerpt:
+1. Revoke the PAT embedded in the local git remote URL; use `gh auth login`. (open)
+2. Create the GitHub App (contents + pull requests: write), install it on both repos, store
+   App ID + private key as Actions secrets; place a key for the watchdog on the server.
+3. Create the private GitOps repo; push the scaffold.
+4. Create heartbeat checks; store the ping URLs as secrets.
+5. In Portainer: create the Git stack on `production` with env vars (DB_PASSWORD,
+   ADMIN_PASSWORD, LIMIT_ADMIN_PASSWORD, TZ).
 
-```yaml
-services:
-  webservice:
-    build: .
-    image: timekeeper-web:local
-    pull_policy: build
-  postgres:
-    image: postgres:16.x-alpine@sha256:<digest>
-  pgadmin:
-    image: dpage/pgadmin4:<version>@sha256:<digest>
-```
+## Implementation phases
 
-### Update flows
+- **A. App repo hardening**: lock files + CPM, ruleset, auto-PR / auto-merge, security-scan,
+  tag-derived versions, nightly client release.
+- **B. GitOps repo scaffold**: Dockerfile (pinned), compose, bump / ci / auto-merge / promote / eol.
+- **C. Verify on a throwaway Portainer stack**: build from Git, redeploy on new commit,
+  `pull_policy: build` behaviour, rollback drill with a deliberately broken commit.
+- **D. Watchdog + alerting**, rollback drill again with DB restore.
+- **E. Cutover**: production stack → `production` branch; remove legacy image tarball steps
+  and `deploy-server.sh`; drop the `init.sql` bind mount; remove the `admin` password default.
 
-- Patched .NET base image → Renovate bumps `sdk`/`aspnet` digests → PR → merge → Portainer rebuilds.
-- New app version → Renovate regex manager bumps the `ADD ...#<commit-sha>` → PR → merge.
-- Postgres / pgAdmin → Renovate digest bumps.
-- Secrets live in Portainer stack env vars, never in Git. Portainer uses a fine-grained,
-  read-only PAT scoped to the gitops repo.
+Done:
+- ~~.NET 10 migration~~ (1.69.0)
+- ~~CI consolidation~~ (`ci.yml`, `release.yml`, `release-validation.yml`, Dependabot)
 
 ## Client packages
 
-- Source of truth: **GitHub Releases on this repo** (public; installers already use it;
-  client and server share one version tag / API contract).
-- NOT in the gitops repo (binaries bloat it; private repo would need tokens on kids' machines).
-- Later options: server-side `/downloads` + minimum-client-version check; apt repo for `.deb`.
-- Clients are self-contained (bundle the .NET runtime) → runtime CVEs require client
-  reinstall. No auto-update exists yet.
-
-## Steps
-
-1. ~~Revoke the PAT embedded in the git remote URL; use `gh auth` / credential helper.~~ (user action)
-2. Migrate all projects to .NET 10 (.NET 8 EOL 2026-11-10). ← in progress
-3. Clean up CI: one tag workflow (tests + client packages); drop Docker tarball release,
-   `deploy-server.sh`, stale release notes; add Dependabot for NuGet; remove committed `build/` artifacts.
-4. Create private gitops repo (Dockerfile, compose, Renovate, validate workflow).
-5. Test Portainer Git stack with build on a throwaway stack — verify it rebuilds on
-   redeploy with `pull_policy: build`.
-6. Switch the production stack; drop the `/opt/parental-control/db/init.sql` bind mount
-   (DB init handled by app `/setup`); remove `AdminPassword` default of `admin`.
-
-## Open caveats
-
-- Build-on-server requires timekeeper-net to stay public (else pass a token as build secret).
-- Git-stack builds don't work on Swarm; standalone Docker only.
-- Server pulls ~800 MB SDK image once; builds take a few minutes.
+- Released automatically to **GitHub Releases on the app repo** (public).
+- Not in the GitOps repo. Client auto-*install* (apt repo + unattended-upgrades on Linux,
+  self-updater on Windows) is a later project.

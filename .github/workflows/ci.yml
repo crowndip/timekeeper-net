@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  # Called by release.yml so a tag is only released if the same checks pass.
+  workflow_call:
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
+
+    - name: Build
+      run: |
+        dotnet build ParentalControl.sln --configuration Release -p:EnableWindowsTargeting=true
+        # Tray projects are not part of the solution
+        dotnet build src/ParentalControl.TrayIcon/ParentalControl.TrayIcon.csproj --configuration Release
+        dotnet build src/ParentalControl.TrayIcon.Windows/ParentalControl.TrayIcon.Windows.csproj --configuration Release -p:EnableWindowsTargeting=true
+
+    - name: Test
+      run: |
+        for t in WebService Client Client.Windows TrayIcon; do
+          dotnet test tests/ParentalControl.$t.Tests/ParentalControl.$t.Tests.csproj \
+            --configuration Release -p:EnableWindowsTargeting=true \
+            --logger "trx;LogFileName=test-results.trx"
+        done
+
+    - name: Publish Test Results
+      uses: EnricoMi/publish-unit-test-result-action@v2
+      if: always()
+      continue-on-error: true
+      with:
+        files: '**/test-results.trx'
+
+    # Validates the Dockerfile still builds; the image itself is not published here.
+    - name: Docker build check
+      run: docker build -f docker/Dockerfile.webservice -t parental-control-webservice:ci .

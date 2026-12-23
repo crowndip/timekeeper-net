@@ -12,3 +12,8 @@ appsettings.Development.json
 # Work folder is tracked but can be ignored in local development
 # work/
 debug.md
+
+# Build/publish output (produced by scripts/ and CI, never committed)
+build/
+publish/
+artifacts/
