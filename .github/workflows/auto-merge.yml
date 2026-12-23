@@ -72,7 +72,25 @@ jobs:
           STATE=$(gh api "repos/$R/commits/$SHA/status" --jq '.state + " " + (.total_count|tostring)')
           case "$STATE" in "success "*|*" 0") ;; *) echo "#$NUM: commit status $STATE"; continue ;; esac
 
-          echo "#$NUM ($AUTHOR, $REF): all checks green -> merging"
+          # Green checks only count if they ran on top of the current main. If main moved
+          # since, bring the PR up to date first; CI re-runs and a later run merges it.
+          BEHIND=$(gh api "repos/$R/compare/main...$SHA" --jq .behind_by)
+          if [ "$BEHIND" -gt 0 ]; then
+            if [ "$AUTHOR" = "dependabot[bot]" ]; then
+              # Commits from others make Dependabot stop maintaining its branch, so ask it.
+              ASKED=$(gh api "repos/$R/issues/$NUM/comments?per_page=100" \
+                --jq '[.[] | select(.body == "@dependabot rebase" and (.created_at | fromdateiso8601) > (now - 86400))] | length')
+              [ "$ASKED" -eq 0 ] && gh api "repos/$R/issues/$NUM/comments" -f body="@dependabot rebase" >/dev/null
+              echo "#$NUM: $BEHIND behind main -> asked Dependabot to rebase"
+            else
+              gh api -X PUT "repos/$R/pulls/$NUM/update-branch" -f expected_head_sha="$SHA" >/dev/null \
+                && echo "#$NUM: $BEHIND behind main -> branch updated, CI will re-run" \
+                || echo "::warning::#$NUM: could not update branch (conflict?)"
+            fi
+            continue
+          fi
+
+          echo "#$NUM ($AUTHOR, $REF): all checks green and up to date -> merging"
           # sha= makes GitHub refuse the merge if the branch moved after our checks.
           if gh api -X PUT "repos/$R/pulls/$NUM/merge" -f merge_method=squash -f sha="$SHA" >/dev/null; then
             gh api -X DELETE "repos/$R/git/refs/heads/$REF" >/dev/null 2>&1 || true
