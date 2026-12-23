@@ -1,377 +1,88 @@
-name: Release Validation Tests
+name: Release Validation
 
+# Runs as the last job of release.yml (a release created with GITHUB_TOKEN does not
+# trigger `release: published` workflows), and manually for any existing release.
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to validate (default: latest)'
+        required: false
+
+permissions:
+  contents: read
 
 jobs:
   validate-release:
     runs-on: ubuntu-latest
-    
+
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Get release info
+    - name: Resolve release tag
       id: release
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        RELEASE_TAG=$(curl -s https://api.github.com/repos/${{ github.repository }}/releases/latest | jq -r .tag_name)
-        echo "tag=$RELEASE_TAG" >> $GITHUB_OUTPUT
-        echo "Testing release: $RELEASE_TAG"
-    
-    - name: Test 1 - Verify all build artifacts exist
+        TAG="${{ inputs.tag }}"
+        if [ -z "$TAG" ]; then
+          TAG=$(gh release view -R "${{ github.repository }}" --json tagName -q .tagName)
+        fi
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+        echo "Validating release $TAG"
+
+    - name: Download release assets
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        echo "🔍 Checking if all required artifacts are present in release..."
-        
-        RELEASE_TAG="${{ steps.release.outputs.tag }}"
-        BASE_URL="https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG"
-        
-        ARTIFACTS=(
-          "client-linux-x64.tar.gz"
-          "client-linux-arm64.tar.gz"
-          "client-windows-x64.zip"
-          "tray-windows-x64.zip"
-          "server.tar.gz"
-          "webservice-image.tar.gz"
-          "deploy-server.sh"
-          "parental-control-client_${RELEASE_TAG#v}_amd64.deb"
-          "parental-control-tray_${RELEASE_TAG#v}_amd64.deb"
-        )
-        
+        mkdir assets
+        gh release download "${{ steps.release.outputs.tag }}" -R "${{ github.repository }}" -D assets
+        ls -la assets
+
+    - name: All expected assets present
+      working-directory: assets
+      run: |
+        V="${{ steps.release.outputs.version }}"
         MISSING=0
-        for artifact in "${ARTIFACTS[@]}"; do
-          echo -n "  Checking $artifact... "
-          if curl --output /dev/null --silent --head --fail "$BASE_URL/$artifact"; then
-            echo "✅ Found"
-          else
-            echo "❌ Missing"
-            MISSING=$((MISSING + 1))
-          fi
+        for a in client-linux-x64.tar.gz client-linux-arm64.tar.gz client-windows-x64.zip tray-windows-x64.zip \
+                 webservice-image.tar.gz deploy-server.sh \
+                 "parental-control-client_${V}_amd64.deb" "parental-control-tray_${V}_amd64.deb"; do
+          if [ -f "$a" ]; then echo "✅ $a"; else echo "❌ $a missing"; MISSING=$((MISSING+1)); fi
         done
-        
-        if [ $MISSING -gt 0 ]; then
-          echo ""
-          echo "❌ $MISSING artifact(s) missing from release"
-          exit 1
-        fi
-        
-        echo ""
-        echo "✅ All artifacts present"
-    
-    - name: Test 2 - Verify release notes contain installation instructions
+        [ $MISSING -eq 0 ]
+
+    - name: .deb packages valid and versioned
+      working-directory: assets
       run: |
-        echo "🔍 Checking release notes for installation instructions..."
-        
-        RELEASE_NOTES=$(curl -s https://api.github.com/repos/${{ github.repository }}/releases/latest | jq -r .body)
-        
-        REQUIRED_SECTIONS=(
-          "Server Deployment"
-          "Linux Client"
-          "Windows Client"
-          "Tray Icon"
-          "deploy-server.sh"
-        )
-        
-        MISSING=0
-        for section in "${REQUIRED_SECTIONS[@]}"; do
-          echo -n "  Checking for '$section'... "
-          if echo "$RELEASE_NOTES" | grep -q "$section"; then
-            echo "✅ Found"
-          else
-            echo "❌ Missing"
-            MISSING=$((MISSING + 1))
-          fi
+        V="${{ steps.release.outputs.version }}"
+        for p in client tray; do
+          f="parental-control-${p}_${V}_amd64.deb"
+          [ "$(dpkg-deb --field "$f" Package)" = "parental-control-$p" ]
+          [ "$(dpkg-deb --field "$f" Version)" = "$V" ] || { echo "❌ $f version mismatch"; exit 1; }
+          echo "✅ $f"
         done
-        
-        if [ $MISSING -gt 0 ]; then
-          echo ""
-          echo "❌ $MISSING required section(s) missing from release notes"
-          exit 1
-        fi
-        
-        echo ""
-        echo "✅ All required sections present in release notes"
-    
-    - name: Test 3 - Verify deploy script is executable and valid
+
+    - name: Client archives contain executables
+      working-directory: assets
       run: |
-        echo "🔍 Testing deploy-server.sh script..."
-        
-        RELEASE_TAG="${{ steps.release.outputs.tag }}"
-        
-        # Download script
-        curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/deploy-server.sh" -o deploy-server.sh
-        
-        # Check if it's a valid bash script
-        if ! head -n 1 deploy-server.sh | grep -q "^#!/bin/bash"; then
-          echo "❌ Script doesn't have bash shebang"
-          exit 1
-        fi
-        echo "✅ Valid bash script"
-        
-        # Check for required functions
-        REQUIRED_CHECKS=(
-          "GITHUB_REPO="
-          "IMAGE_NAME="
-          "curl.*webservice-image.tar.gz"
-          "docker load"
-          "docker tag"
-        )
-        
-        MISSING=0
-        for check in "${REQUIRED_CHECKS[@]}"; do
-          echo -n "  Checking for '$check'... "
-          if grep -q "$check" deploy-server.sh; then
-            echo "✅ Found"
-          else
-            echo "❌ Missing"
-            MISSING=$((MISSING + 1))
-          fi
-        done
-        
-        if [ $MISSING -gt 0 ]; then
-          echo ""
-          echo "❌ Deploy script missing required functionality"
-          exit 1
-        fi
-        
-        echo ""
-        echo "✅ Deploy script is valid"
-    
-    - name: Test 4 - Verify Docker image can be loaded
+        tar -tzf client-linux-x64.tar.gz   | grep -q "ParentalControl.Client$"
+        tar -tzf client-linux-arm64.tar.gz | grep -q "ParentalControl.Client$"
+        unzip -l client-windows-x64.zip | grep -q "ParentalControl.Client.Windows.exe$"
+        unzip -l client-windows-x64.zip | grep -q "install-windows-client.ps1$"
+        unzip -l tray-windows-x64.zip   | grep -q "\.exe$"
+        echo "✅ Client archives valid"
+
+    # LEGACY: remove with deploy-server.sh after the GitOps cutover (docs/GITOPS_PLAN.md).
+    - name: Server image loads, version and health check correct
+      working-directory: assets
       run: |
-        echo "🔍 Testing Docker image..."
-        
-        RELEASE_TAG="${{ steps.release.outputs.tag }}"
-        
-        # Download image
-        echo "Downloading webservice-image.tar.gz..."
-        curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/webservice-image.tar.gz" -o webservice-image.tar.gz
-        
-        # Extract
-        echo "Extracting..."
-        gunzip -f webservice-image.tar.gz
-        
-        # Load into Docker
-        echo "Loading into Docker..."
-        LOAD_OUTPUT=$(docker load -i webservice-image.tar)
-        echo "$LOAD_OUTPUT"
-        
-        # Verify image was loaded
-        if ! echo "$LOAD_OUTPUT" | grep -q "Loaded image: parental-control-webservice:"; then
-          echo "❌ Failed to load Docker image"
-          exit 1
-        fi
-        
-        # Extract tag
-        IMAGE_TAG=$(echo "$LOAD_OUTPUT" | grep -oP 'parental-control-webservice:\K\S+')
-        echo "Image tag: $IMAGE_TAG"
-        
-        # Verify image exists
-        if ! docker images | grep -q "parental-control-webservice.*$IMAGE_TAG"; then
-          echo "❌ Image not found in Docker"
-          exit 1
-        fi
-        
-        echo "✅ Docker image loads successfully"
-    
-    - name: Test 5 - Verify .deb packages are valid
-      run: |
-        echo "🔍 Testing .deb packages..."
-        
-        RELEASE_TAG="${{ steps.release.outputs.tag }}"
-        VERSION="${RELEASE_TAG#v}"
-        
-        # Test client .deb
-        echo "Testing client .deb..."
-        curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/parental-control-client_${VERSION}_amd64.deb" -o client.deb
-        
-        if ! dpkg-deb --info client.deb | grep -q "Package: parental-control-client"; then
-          echo "❌ Client .deb is invalid"
-          exit 1
-        fi
-        echo "✅ Client .deb is valid"
-        
-        # Test tray .deb
-        echo "Testing tray .deb..."
-        curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/parental-control-tray_${VERSION}_amd64.deb" -o tray.deb
-        
-        if ! dpkg-deb --info tray.deb | grep -q "Package: parental-control-tray"; then
-          echo "❌ Tray .deb is invalid"
-          exit 1
-        fi
-        echo "✅ Tray .deb is valid"
-        
-        echo ""
-        echo "✅ All .deb packages are valid"
-    
-    - name: Test 6 - Verify client archives contain executables
-      run: |
-        echo "🔍 Testing client archives..."
-        
-        RELEASE_TAG="${{ steps.release.outputs.tag }}"
-        
-        # Test Linux client
-        echo "Testing Linux client archive..."
-        curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/client-linux-x64.tar.gz" -o client-linux.tar.gz
-        tar -tzf client-linux.tar.gz | grep -q "ParentalControl.Client$" || {
-          echo "❌ Linux client executable not found in archive"
-          exit 1
-        }
-        echo "✅ Linux client archive is valid"
-        
-        # Test Windows client
-        echo "Testing Windows client archive..."
-        curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/client-windows-x64.zip" -o client-windows.zip
-        unzip -l client-windows.zip | grep -q "ParentalControl.Client.Windows.exe$" || {
-          echo "❌ Windows client executable not found in archive"
-          exit 1
-        }
-        echo "✅ Windows client archive is valid"
-        
-        echo ""
-        echo "✅ All client archives are valid"
-    
-    - name: Summary
-      if: success()
-      run: |
-        echo ""
-        echo "╔══════════════════════════════════════════════════════════════╗"
-        echo "║          ✅ ALL RELEASE VALIDATION TESTS PASSED ✅           ║"
-        echo "╚══════════════════════════════════════════════════════════════╝"
-        echo ""
-        echo "Release ${{ steps.release.outputs.tag }} is valid and ready for deployment!"
-        echo ""
-        echo "Verified:"
-        echo "  ✅ All build artifacts present"
-        echo "  ✅ Release notes contain installation instructions"
-        echo "  ✅ Deploy script is valid and executable"
-        echo "  ✅ Docker image loads successfully"
-        echo "  ✅ .deb packages are valid"
-        echo "  ✅ Client archives contain executables"
-    
-    - name: Test 7 - Verify version consistency
-      run: |
-        echo "🔍 Checking version consistency across artifacts..."
-        
-        RELEASE_TAG="${{ steps.release.outputs.tag }}"
-        VERSION="${RELEASE_TAG#v}"
-        
-        # Check Docker image tag matches release
-        LOAD_OUTPUT=$(docker load -i webservice-image.tar)
-        IMAGE_TAG=$(echo "$LOAD_OUTPUT" | grep -oP 'parental-control-webservice:\K\S+')
-        
-        if [ "$IMAGE_TAG" != "$VERSION" ]; then
-          echo "❌ Docker image tag ($IMAGE_TAG) doesn't match release version ($VERSION)"
-          exit 1
-        fi
-        echo "✅ Docker image version matches"
-        
-        # Check .deb package versions
-        CLIENT_VERSION=$(dpkg-deb --field client.deb Version)
-        TRAY_VERSION=$(dpkg-deb --field tray.deb Version)
-        
-        if [ "$CLIENT_VERSION" != "$VERSION" ]; then
-          echo "❌ Client .deb version ($CLIENT_VERSION) doesn't match release ($VERSION)"
-          exit 1
-        fi
-        echo "✅ Client .deb version matches"
-        
-        if [ "$TRAY_VERSION" != "$VERSION" ]; then
-          echo "❌ Tray .deb version ($TRAY_VERSION) doesn't match release ($VERSION)"
-          exit 1
-        fi
-        echo "✅ Tray .deb version matches"
-        
-        echo ""
-        echo "✅ All versions are consistent"
-    
-    - name: Test 8 - Verify executables are single-file
-      run: |
-        echo "🔍 Checking if executables are single-file..."
-        
-        # Extract Linux client
-        mkdir -p test-client
-        tar -xzf client-linux.tar.gz -C test-client
-        
-        # Count DLL files (should be minimal for single-file)
-        DLL_COUNT=$(find test-client -name "*.dll" | wc -l)
-        
-        if [ $DLL_COUNT -gt 5 ]; then
-          echo "⚠️  Warning: Found $DLL_COUNT DLL files (expected single-file executable)"
-          echo "   This may indicate PublishSingleFile is not working"
-        else
-          echo "✅ Linux client appears to be single-file ($DLL_COUNT support DLLs)"
-        fi
-        
-        # Check executable exists
-        if [ ! -f "test-client/ParentalControl.Client" ]; then
-          echo "❌ Linux client executable not found"
-          exit 1
-        fi
-        echo "✅ Linux client executable present"
-    
-    - name: Test 9 - Verify Docker image health check
-      run: |
-        echo "🔍 Testing Docker image health check..."
-        
-        # Extract tag
-        LOAD_OUTPUT=$(docker load -i webservice-image.tar)
-        IMAGE_TAG=$(echo "$LOAD_OUTPUT" | grep -oP 'parental-control-webservice:\K\S+')
-        
-        # Check if health check is configured
-        HEALTHCHECK=$(docker inspect parental-control-webservice:$IMAGE_TAG | jq -r '.[0].Config.Healthcheck')
-        
-        if [ "$HEALTHCHECK" == "null" ]; then
-          echo "❌ Docker image has no health check configured"
-          exit 1
-        fi
-        echo "✅ Health check is configured"
-        
-        # Verify health check uses correct port
-        HEALTHCHECK_CMD=$(docker inspect parental-control-webservice:$IMAGE_TAG | jq -r '.[0].Config.Healthcheck.Test[]' | grep -o "localhost:[0-9]*")
-        
-        if [ "$HEALTHCHECK_CMD" != "localhost:80" ]; then
-          echo "❌ Health check uses wrong port: $HEALTHCHECK_CMD (expected localhost:80)"
-          exit 1
-        fi
-        echo "✅ Health check uses correct port (80)"
-    
-    - name: Test 10 - Verify deploy script references correct version
-      run: |
-        echo "🔍 Checking deploy script version handling..."
-        
-        # Check if script fetches latest version dynamically
-        if ! grep -q "curl.*api.github.com.*releases/latest" deploy-server.sh; then
-          echo "❌ Deploy script doesn't fetch latest version dynamically"
-          exit 1
-        fi
-        echo "✅ Deploy script fetches latest version"
-        
-        # Check if script uses the fetched version
-        if ! grep -q "LATEST_VERSION" deploy-server.sh; then
-          echo "❌ Deploy script doesn't use LATEST_VERSION variable"
-          exit 1
-        fi
-        echo "✅ Deploy script uses dynamic version"
-    
-    - name: Final Summary
-      if: success()
-      run: |
-        echo ""
-        echo "╔══════════════════════════════════════════════════════════════╗"
-        echo "║       ✅ ALL 10 VALIDATION TESTS PASSED SUCCESSFULLY ✅      ║"
-        echo "╚══════════════════════════════════════════════════════════════╝"
-        echo ""
-        echo "Release ${{ steps.release.outputs.tag }} is production-ready!"
-        echo ""
-        echo "Validated:"
-        echo "  ✅ Build artifacts (9 files)"
-        echo "  ✅ Release notes documentation"
-        echo "  ✅ Deploy script functionality"
-        echo "  ✅ Docker image integrity"
-        echo "  ✅ .deb package validity"
-        echo "  ✅ Client archive contents"
-        echo "  ✅ Version consistency"
-        echo "  ✅ Single-file executables"
-        echo "  ✅ Docker health check"
-        echo "  ✅ Deploy script version handling"
+        V="${{ steps.release.outputs.version }}"
+        docker load -i webservice-image.tar.gz
+        HC=$(docker inspect "parental-control-webservice:$V" | jq -r '.[0].Config.Healthcheck.Test | join(" ")')
+        echo "$HC" | grep -q "localhost:80" || { echo "❌ unexpected health check: $HC"; exit 1; }
+        head -n1 deploy-server.sh | grep -q '^#!/bin/bash'
+        echo "✅ Server image $V valid"

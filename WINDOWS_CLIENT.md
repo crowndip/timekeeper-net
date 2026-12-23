@@ -7,7 +7,7 @@ The Windows client provides identical functionality to the Linux client and conn
 ## System Requirements
 
 - Windows 11 (or Windows 10)
-- .NET 8 Runtime
+- .NET 10 Runtime
 - Administrator privileges for installation
 
 ## Installation
@@ -33,7 +33,7 @@ The installer will:
 ### Option 2: Build from Source
 
 **Prerequisites:**
-- .NET 8 SDK
+- .NET 10 SDK
 - Windows 11 SDK (for WPF)
 
 **Build Steps:**
@@ -188,7 +188,7 @@ Common issues:
 
 ## Architecture
 
-- **Service**: Background Windows Service (.NET 8)
+- **Service**: Background Windows Service (.NET 10)
 - **Session Monitor**: WMI-based user session detection
 - **Enforcement**: Win32 API (WTSLogoffSession)
 - **UI**: WPF notification window (optional)

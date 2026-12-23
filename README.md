@@ -1,4 +1,4 @@
-# Parental Control System - .NET 8
+# Parental Control System - .NET 10
 
 **Version**: v1.45.0  
 **Status**: ✅ Production Ready
@@ -8,7 +8,7 @@ A centralized parental control system for Linux and Windows with time tracking, 
 ## Architecture
 
 - **Central Server**: ASP.NET Core 8 web service with PostgreSQL database
-- **Client Agent**: .NET 8 worker service running on Linux and Windows
+- **Client Agent**: .NET 10 worker service running on Linux and Windows
 - **Admin UI**: Blazor Server web interface with authentication
 - **Client UI**: Avalonia (Linux) and WPF (Windows) for notifications
 
@@ -202,7 +202,7 @@ ParentalControl.sln
 
 ## Requirements
 
-- .NET 8 SDK
+- .NET 10 SDK
 - PostgreSQL 16+
 - Docker & Docker Compose (for server)
 - Linux with systemd (for client)

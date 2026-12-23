@@ -135,7 +135,7 @@ try
         // subnet, host networking, etc.) and isn't knowable in advance. Enabling this
         // setting at all *is* the trust decision -- clear the default loopback-only
         // restriction so it isn't silently ignored behind a non-loopback proxy.
-        forwardedHeadersOptions.KnownNetworks.Clear();
+        forwardedHeadersOptions.KnownIPNetworks.Clear();
         forwardedHeadersOptions.KnownProxies.Clear();
         app.UseForwardedHeaders(forwardedHeadersOptions);
     }
