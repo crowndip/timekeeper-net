@@ -1,0 +1,146 @@
+name: Nightly security scan
+
+# Checks every NuGet dependency (direct + transitive) against the published vulnerability
+# databases -- GitHub Advisory Database (NuGet audit) and OSV.dev (OSV-Scanner) -- instead of
+# waiting for Dependabot. Anything fixable is pinned to its fixed version and opened as a PR
+# by the bot; auto-merge.yml merges it once CI is green. Fails (=> GitHub notification
+# email) only when a human is genuinely needed:
+#   - a vulnerability has no published fix yet
+#   - an automated PR has been stuck (red / unmerged) for more than 3 days
+#   - .NET 10 is within 180 days of end of support
+
+on:
+  schedule:
+    - cron: '0 0 * * *'   # 00:00 UTC = 01:00/02:00 Prague; before nightly-release (01:30 UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+jobs:
+  scan-and-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      unfixable: ${{ steps.fix.outputs.unfixable }}
+    steps:
+    - name: Bot token
+      id: bot
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ vars.BOT_CLIENT_ID }}
+        private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        token: ${{ steps.bot.outputs.token }}
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: '10.0.x'
+
+    - name: Restore (with throw-away lock files for the scanners)
+      run: |
+        for p in ParentalControl.sln src/ParentalControl.TrayIcon src/ParentalControl.TrayIcon.Windows tests/ParentalControl.TrayIcon.Tests; do
+          dotnet restore "$p" -p:EnableWindowsTargeting=true -p:RestorePackagesWithLockFile=true
+        done
+
+    - name: NuGet audit (GitHub Advisory Database)
+      run: |
+        : > dotnet-vuln.json
+        for p in ParentalControl.sln src/ParentalControl.TrayIcon src/ParentalControl.TrayIcon.Windows tests/ParentalControl.TrayIcon.Tests; do
+          dotnet list "$p" package --vulnerable --include-transitive --format json >> dotnet-vuln.json || true
+        done
+
+    - name: OSV-Scanner (OSV.dev)
+      uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+      continue-on-error: true   # exits non-zero when it finds something; we handle results below
+      with:
+        scan-args: |-
+          --format=json
+          --output=osv.json
+          --recursive
+          ./
+
+    - name: Pin fixed versions
+      id: fix
+      run: |
+        set +e
+        python3 -I scripts/ci/security_fix.py --dotnet-json dotnet-vuln.json --osv-json osv.json --summary security-summary.md
+        rc=$?
+        set -e
+        cat security-summary.md >> "$GITHUB_STEP_SUMMARY"
+        [ "$rc" -eq 3 ] && echo "unfixable=true" >> "$GITHUB_OUTPUT"
+        [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]
+        find . -name packages.lock.json -not -path './.git/*' -delete
+
+    - name: Verify the fix builds and tests green before opening a PR
+      run: |
+        if git diff --quiet; then echo "No changes."; exit 0; fi
+        dotnet build ParentalControl.sln -c Release -p:EnableWindowsTargeting=true
+        dotnet test tests/ParentalControl.WebService.Tests -c Release
+        dotnet test tests/ParentalControl.Client.Tests -c Release
+
+    - name: Open PR
+      env:
+        GH_TOKEN: ${{ steps.bot.outputs.token }}
+        BOT_SLUG: ${{ steps.bot.outputs.app-slug }}
+      run: |
+        if git diff --quiet; then exit 0; fi
+        BOT_ID=$(gh api "/users/${BOT_SLUG}%5Bbot%5D" --jq .id)
+        git config user.name  "${BOT_SLUG}[bot]"
+        git config user.email "${BOT_ID}+${BOT_SLUG}[bot]@users.noreply.github.com"
+        BRANCH="security/nightly-$(date -u +%Y%m%d)"
+        git checkout -b "$BRANCH"
+        git commit -am "security: pin vulnerable packages to fixed versions" \
+                   -m "$(sed -n '/### Pinned/,/^$/p' security-summary.md)"
+        git push --force origin "$BRANCH"
+        gh pr view "$BRANCH" >/dev/null 2>&1 || \
+          gh pr create --base main --head "$BRANCH" \
+            --title "security: pin vulnerable packages to fixed versions ($(date -u +%F))" \
+            --body-file security-summary.md
+
+  health:
+    # Things the automation cannot resolve on its own. Failing this job is the alert.
+    runs-on: ubuntu-latest
+    needs: scan-and-fix
+    if: always()
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+    - name: Unfixable vulnerabilities
+      if: needs.scan-and-fix.outputs.unfixable == 'true'
+      run: |
+        echo "::error::A dependency has a published vulnerability with no fixed version yet. See the scan-and-fix job summary."
+        exit 1
+
+    - name: Automated PRs stuck for more than 3 days
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        STUCK=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --limit 100 \
+          --json number,title,createdAt,author \
+          --jq '[.[] | select((.author.login | test("dependabot|crowndip-update-bot")) and ((now - (.createdAt | fromdateiso8601)) > 259200))] | map("#\(.number) \(.title)") | .[]')
+        if [ -n "$STUCK" ]; then
+          echo "::error::Automated PRs open for more than 3 days (CI failing or merge blocked):"
+          echo "$STUCK"
+          exit 1
+        fi
+
+    - name: .NET support window
+      run: |
+        EOL=$(curl -fsS https://endoflife.date/api/dotnet/10.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["eol"])')
+        DAYS=$(( ( $(date -d "$EOL" +%s) - $(date +%s) ) / 86400 ))
+        echo ".NET 10 end of support: $EOL ($DAYS days)"
+        if [ "$DAYS" -lt 180 ]; then
+          echo "::error::.NET 10 reaches end of support in $DAYS days ($EOL). Plan the move to the next LTS."
+          exit 1
+        fi

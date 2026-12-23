@@ -1,0 +1,45 @@
+name: Auto PR
+
+# Owner's work flow: push any branch -> the bot opens a PR to main -> CI -> auto-merge.yml
+# merges it when everything is green. Direct pushes to main are blocked by the ruleset.
+# Branches named wip/* are left alone (no PR, nothing gets merged).
+
+on:
+  push:
+    branches-ignore:
+      - main
+      - 'wip/**'
+      - 'dependabot/**'   # Dependabot opens its own PRs
+      - 'security/**'     # security-scan.yml opens its own PRs
+
+permissions:
+  contents: read
+
+jobs:
+  open-pr:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Bot token
+      id: bot
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ vars.BOT_CLIENT_ID }}
+        private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+        permission-pull-requests: write
+        permission-contents: read
+
+    - name: Open PR if none exists
+      env:
+        GH_TOKEN: ${{ steps.bot.outputs.token }}
+        BRANCH: ${{ github.ref_name }}
+        SUBJECT: ${{ github.event.head_commit.message }}
+      run: |
+        if [ -n "$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+          echo "PR already open for $BRANCH"; exit 0
+        fi
+        TITLE=$(printf '%s' "$SUBJECT" | head -n1)
+        gh pr create -R "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+          --title "${TITLE:-$BRANCH}" \
+          --body "Opened automatically for \`$BRANCH\` (pushed by @$GITHUB_ACTOR). Merges automatically once all checks pass; push to \`wip/*\` instead to avoid that."

@@ -1,6 +1,6 @@
 # Zero-Touch GitOps Deployment Plan
 
-Status (2026-12-23): planned. .NET 10 migration and CI consolidation done; next is phase A.
+Status (2026-12-23): .NET 10, CI consolidation and phase A (app repo automation) done; next is phase B.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ No change → no commit → no deploy.
 | Risk | Mitigation |
 |---|---|
 | Bad dependency update breaks the app | Full test suite + upgrade smoke test against real Postgres before merge; red PRs never merge |
-| Tested image ≠ deployed image (built on server) | Fully pinned inputs: base images by digest, app by commit SHA, NuGet via `packages.lock.json` (locked mode), apt via Ubuntu snapshot timestamp. CI and server build from identical inputs |
+| Tested image ≠ deployed image (built on server) | Fully pinned inputs: base images by digest, app by commit SHA, NuGet by exact central versions (`Directory.Packages.props`, deterministic transitive resolution, signature-verified), apt via Ubuntu snapshot timestamp. CI and server build from identical inputs |
 | Schema migration (EF `MigrateAsync` runs at startup) breaks existing data | CI upgrade test runs the new version against a DB created by the current production version |
 | Deploy fails on the server anyway | Watchdog: backup before deploy, health check after, auto-revert `production` + restore DB if the schema changed |
 | Automation silently stops (expired creds, broken workflow) | Dead-man's switch: every nightly job and the watchdog ping a heartbeat; a missing ping alerts |
@@ -73,17 +73,23 @@ Postgres/pgAdmin minor, GitHub Actions) is automatic.
 ### App repo (timekeeper-net)
 - **Branch ruleset on `main`** (free for public repos): no direct pushes, required check = CI.
   Human work: push to any branch → `auto-pr.yml` opens a PR → CI → bot merges.
-- **`ci.yml`** (exists): build, tests, Docker build. Switch restore to locked mode.
-- **`packages.lock.json`** for all projects (`RestorePackagesWithLockFile`), so updates are
-  visible commits and builds are reproducible.
-- **Central Package Management** (`Directory.Packages.props`, transitive pinning on) so the
-  scanner can pin a vulnerable transitive package in one place.
-- **`security-scan.yml`** nightly 01:00: OSV-Scanner + NuGet audit → pin the first fixed
-  version of each vulnerable package; refresh lock files (`--force-evaluate`); open PR.
-- **`auto-merge.yml`**: on CI success for a PR from the bot, Dependabot or the owner → merge.
-- **`release.yml`**: version derived from tags (auto patch bump); nightly tag if client code
-  changed since the last tag; drop the hard-coded `<Version>` check.
-- Dependabot stays as a second source (also covers GitHub Actions).
+- **`ci.yml`**: build, tests, Docker build; job `build-and-test` is the required check.
+- **Central Package Management** (`Directory.Packages.props`): every version pinned exactly,
+  transitive pinning on, so the scanner can pin a vulnerable transitive package in one place.
+  Committed `packages.lock.json` files were tried and rejected: they record SDK-implicit
+  packages whose version changes with every SDK patch, which would break locked restores
+  (and block all automation) monthly.
+- **`security-scan.yml`** nightly 00:00 UTC: NuGet audit + OSV-Scanner →
+  `scripts/ci/security_fix.py` pins the lowest version fixing all advisories (OSV.dev data),
+  verifies build + tests, opens a bot PR. Alerts (job failure) on: vulnerability without a
+  fix, automated PR stuck > 3 days, .NET 10 < 180 days from end of support.
+- **`auto-pr.yml`**: owner pushes any branch (except `wip/*`) → bot opens a PR.
+- **`auto-merge.yml`**: on CI completion + every 30 min: squash-merges PRs from owner,
+  Dependabot or the bot when *all* checks on the head commit are green (merge pinned to that SHA).
+- **`nightly-release.yml`** 01:30 UTC: if shippable files changed since the last tag and main
+  is green → bot pushes tag `v<.github/release-version>.<patch+1>` → `release.yml`.
+- **`release.yml`**: version from the tag, stamped via `-p:Version`; generated release notes.
+- Dependabot daily (NuGet, Dockerfile, Actions) as a second source. All actions pinned to SHAs.
 
 ### GitOps repo (private)
 ```
@@ -135,8 +141,9 @@ and "Require actions to be pinned to a full-length commit SHA".
 
 ## Implementation phases
 
-- **A. App repo hardening**: lock files + CPM, ruleset, auto-PR / auto-merge, security-scan,
-  tag-derived versions, nightly client release.
+- ~~**A. App repo hardening**~~: CPM, auto-PR / auto-merge, security-scan, tag-derived
+  versions, nightly release, SHA-pinned actions, CodeQL fixes. After merge: ruleset on `main`
+  + "require SHA-pinned actions" (browser).
 - **B. GitOps repo scaffold**: Dockerfile (pinned), compose, bump / ci / auto-merge / promote / eol.
 - **C. Verify on a throwaway Portainer stack**: build from Git, redeploy on new commit,
   `pull_policy: build` behaviour, rollback drill with a deliberately broken commit.

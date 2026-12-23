@@ -24,6 +24,7 @@ dotnet publish ../src/ParentalControl.TrayIcon/ParentalControl.TrayIcon.csproj \
     -c Release \
     -r linux-x64 \
     --self-contained \
+    -p:Version="${VERSION}" \
     -o "${PACKAGE_DIR}/usr/local/bin/parental-control-tray"
 
 # Create control file

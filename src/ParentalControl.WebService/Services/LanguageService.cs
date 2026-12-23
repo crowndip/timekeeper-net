@@ -16,7 +16,7 @@ public class LanguageService
     {
         // Try to get from cookie first
         var cookie = _httpContextAccessor.HttpContext?.Request.Cookies[LanguageCookieName];
-        if (!string.IsNullOrEmpty(cookie))
+        if (cookie is "en" or "cs")
             return cookie;
 
         // Try to get from Accept-Language header
@@ -31,14 +31,24 @@ public class LanguageService
 
     public void SetLanguage(string culture)
     {
+        var httpContext = _httpContextAccessor.HttpContext;
+        if (httpContext is null)
+            return;
+
+        // Only ever store a supported culture, never the raw caller-supplied string.
+        var safeCulture = culture == "cs" ? "cs" : "en";
+
         var cookieOptions = new CookieOptions
         {
             Expires = DateTimeOffset.UtcNow.AddYears(1),
             HttpOnly = false, // Allow JavaScript access
-            SameSite = SameSiteMode.Lax
+            SameSite = SameSiteMode.Lax,
+            // Secure whenever served over HTTPS (incl. behind a TLS proxy with
+            // TrustForwardedHeaders). Plain-HTTP LAN installs must still be able to set it.
+            Secure = httpContext.Request.IsHttps
         };
 
-        _httpContextAccessor.HttpContext?.Response.Cookies.Append(LanguageCookieName, culture, cookieOptions);
+        httpContext.Response.Cookies.Append(LanguageCookieName, safeCulture, cookieOptions);
     }
 
     private string MapBrowserLanguage(string acceptLanguage)

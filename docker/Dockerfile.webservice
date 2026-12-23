@@ -3,16 +3,16 @@ WORKDIR /app
 EXPOSE 80
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG VERSION=0.0.0-dev
 WORKDIR /src
-COPY ["src/ParentalControl.WebService/ParentalControl.WebService.csproj", "ParentalControl.WebService/"]
-COPY ["src/ParentalControl.Shared/ParentalControl.Shared.csproj", "ParentalControl.Shared/"]
-RUN dotnet restore "ParentalControl.WebService/ParentalControl.WebService.csproj"
-COPY src/ .
-WORKDIR "/src/ParentalControl.WebService"
-RUN dotnet build "ParentalControl.WebService.csproj" -c Release -o /app/build
-
-FROM build AS publish
-RUN dotnet publish "ParentalControl.WebService.csproj" -c Release -o /app/publish
+# Restore inputs first (layer cache): exact central package versions + build props.
+COPY ["Directory.Build.props", "Directory.Packages.props", "./"]
+COPY ["src/ParentalControl.WebService/ParentalControl.WebService.csproj", "src/ParentalControl.WebService/"]
+COPY ["src/ParentalControl.Shared/ParentalControl.Shared.csproj", "src/ParentalControl.Shared/"]
+RUN dotnet restore "src/ParentalControl.WebService/ParentalControl.WebService.csproj"
+COPY src/ src/
+WORKDIR "/src/src/ParentalControl.WebService"
+RUN dotnet publish "ParentalControl.WebService.csproj" -c Release -p:Version=${VERSION} -o /app/publish
 
 FROM base AS final
 WORKDIR /app
@@ -20,11 +20,10 @@ WORKDIR /app
 # curl for the container health check; tzdata so ParentalControl:TimeZoneId / TZ can
 # resolve real IANA zone names (daily reset and allowed-hours windows are computed in
 # household local time, not UTC -- see IClockService).
-RUN apt-get update && apt-get install -y curl tzdata && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl tzdata && rm -rf /var/lib/apt/lists/*
 
-COPY --from=publish /app/publish .
+COPY --from=build /app/publish .
 
-# Add health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:80/health || exit 1
 
