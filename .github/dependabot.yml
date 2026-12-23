@@ -11,6 +11,10 @@ updates:
       timezone: Etc/UTC
     open-pull-requests-limit: 10
     groups:
+      # Packages of one framework must move together: separate PRs leave main with a
+      # mixed set (e.g. Avalonia 12 core + 11.x desktop) that compiles but breaks at runtime.
+      avalonia:
+        patterns: ["Avalonia*"]
       # One PR for routine minor/patch bumps; major versions get their own PRs.
       nuget-minor-patch:
         update-types: [minor, patch]
@@ -22,6 +26,10 @@ updates:
       - dependency-name: "System.*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "Npgsql.*"
+        update-types: ["version-update:semver-major"]
+      # Avalonia majors need code changes (12 drops Avalonia.ReactiveUI) and the desktop UI
+      # has no automated UI tests: held for a deliberate upgrade.
+      - dependency-name: "Avalonia*"
         update-types: ["version-update:semver-major"]
       # Serilog's ASP.NET Core / hosting packages version with .NET (11.x = .NET 11).
       - dependency-name: "Serilog.AspNetCore"

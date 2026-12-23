@@ -40,6 +40,8 @@ jobs:
         permission-pull-requests: write
         permission-checks: read
         permission-statuses: read
+        # Needed to merge PRs that touch .github/workflows (e.g. Dependabot action bumps).
+        permission-workflows: write
 
     - name: Merge eligible PRs
       env:
