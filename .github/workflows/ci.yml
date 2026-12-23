@@ -33,6 +33,22 @@ jobs:
       with:
         dotnet-version: '10.0.x'
 
+    - name: Package families are consistent
+      run: |
+        python3 - <<'PY'
+        import re, sys
+        pins = dict(re.findall(r'<PackageVersion Include="([^"]+)" Version="([^"]+)"', open("Directory.Packages.props").read()))
+        # Packages of one framework must share major.minor (Avalonia.ReactiveUI versions separately).
+        families = {"Avalonia": [k for k in pins if k.startswith("Avalonia") and k != "Avalonia.ReactiveUI"]}
+        bad = []
+        for fam, names in families.items():
+            if len({".".join(pins[n].split(".")[:2]) for n in names}) > 1:
+                bad.append(f"{fam}: " + ", ".join(f"{n} {pins[n]}" for n in names))
+        if bad:
+            sys.exit("::error::Mixed versions within a package family: " + "; ".join(bad))
+        print("package families consistent")
+        PY
+
     - name: Build
       run: |
         dotnet build ParentalControl.sln --configuration Release -p:EnableWindowsTargeting=true
