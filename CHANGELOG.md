@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.69.0] - 2026-12-23
+
+### Changed
+- **Migrated all projects to .NET 10 (LTS, supported until Nov 2028).** .NET 8 reached end of support on 2026-11-10 and no longer receives security patches. Server Docker image now builds on `mcr.microsoft.com/dotnet/sdk:10.0` / `aspnet:10.0`; self-contained clients and tray apps now bundle the .NET 10 runtime. CI uses the .NET 10 SDK.
+- Microsoft.* / EF Core / Npgsql packages moved to 10.0.x; Serilog.AspNetCore and Serilog.Extensions.Hosting to 10.x; AspNetCore.HealthChecks.NpgSql to 9.x; Avalonia to 11.3.x.
+
+### Security
+- Fixed vulnerable transitive `Tmds.DBus.Protocol` 0.20.0 (GHSA-xrw6-gwf8-vvr9) in the Linux tray/UI by moving to Avalonia 11.3 (pulls 0.21.3).
+- Pinned `Microsoft.Bcl.Cryptography` to 10.0.x in the web service (transitive via IdentityModel was 10.0.2, GHSA-jhxf-6qff-p2jg).
+
+### Upgrade notes
+- Existing clients must be reinstalled/upgraded to get the patched runtime (self-contained builds).
+- The server image's base OS changes with the .NET 10 images (Ubuntu 24.04); no configuration changes required.
+
 ## [1.68.1] - 2026-07-13
 
 Follow-up fixes from an independent post-implementation review of 1.68.0. See `work/fable-review-2.md` (findings) and `work/sonnet-progress2.md` (implementation detail) for full context.
