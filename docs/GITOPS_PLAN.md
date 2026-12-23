@@ -84,7 +84,7 @@ Postgres/pgAdmin minor, GitHub Actions) is automatic.
   verifies build + tests, opens a bot PR. Alerts (job failure) on: vulnerability without a
   fix, automated PR stuck > 3 days, .NET 10 < 180 days from end of support.
 - **`auto-pr.yml`**: owner pushes any branch (except `wip/*`) → bot opens a PR.
-- **`auto-merge.yml`**: on CI completion + every 30 min: squash-merges PRs from owner,
+- **`auto-merge.yml`**: on CI completion + every 30 min: brings PRs behind main up to date (CI re-runs), then squash-merges PRs from owner,
   Dependabot or the bot when *all* checks on the head commit are green (merge pinned to that SHA).
 - **`nightly-release.yml`** 01:30 UTC: if shippable files changed since the last tag and main
   is green → bot pushes tag `v<.github/release-version>.<patch+1>` → `release.yml`.
