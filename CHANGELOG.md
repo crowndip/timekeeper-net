@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fully automated update pipeline** (see `docs/GITOPS_PLAN.md`): nightly vulnerability scan against the GitHub Advisory Database and OSV.dev that pins fixed versions and opens a PR; owner branches get PRs automatically (`wip/*` excluded); PRs from the owner, Dependabot and the update bot merge automatically once every check is green; nightly automatic release when something shippable changed. Versions now come from the git tag (`.github/release-version` sets major.minor).
 - NuGet versions are managed centrally and pinned exactly in `Directory.Packages.props`; NuGet audit covers transitive packages. Dependabot runs daily. All GitHub Actions are pinned to commit SHAs.
 
+### Fixed
+- **Upgrades that add a database migration no longer stop at "visit /setup"**: on startup, an existing database (any migration applied) is now migrated automatically; only an empty database waits for `/setup`. Previously pending migrations made the server report itself uninitialized and skip migrating, which needed a human after such an update.
+
 ### Security
 - Log entries no longer include raw client-supplied values (log forging), and the language cookie only stores supported values and is `Secure` over HTTPS (CodeQL findings).
 - Fixed vulnerable transitive `Tmds.DBus.Protocol` 0.20.0 (GHSA-xrw6-gwf8-vvr9) in the Linux tray/UI by moving to Avalonia 11.3 (pulls 0.21.3).
