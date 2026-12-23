@@ -1,0 +1,92 @@
+name: Nightly release
+
+# If anything that ships (server or clients) changed on main since the last release tag and
+# main is green, tag the next version. The tag push (by the bot) triggers release.yml.
+# Version: <major.minor from .github/release-version>.<patch+1>. Bump the minor/major by
+# editing .github/release-version; the next nightly then releases x.y.0.
+
+on:
+  schedule:
+    - cron: '30 1 * * *'   # 01:30 UTC: after the security scan's PR has had time to merge
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - name: Bot token
+      id: bot
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ vars.BOT_CLIENT_ID }}
+        private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+        permission-contents: write
+        permission-checks: read
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: main
+        fetch-depth: 0
+        token: ${{ steps.bot.outputs.token }}
+
+    - name: Decide next version
+      id: next
+      env:
+        GH_TOKEN: ${{ steps.bot.outputs.token }}
+      run: |
+        set -euo pipefail
+        # next_version BASE LAST -> BASE.0 if BASE is newer than LAST's major.minor (or no
+        # LAST), else LAST with patch+1.
+        next_version() {
+          local base=$1 last=$2
+          [ -z "$last" ] && { echo "$base.0"; return; }
+          local mm=${last%.*} p=${last##*.}
+          if [ "$base" != "$mm" ] && [ "$(printf '%s\n%s\n' "$base" "$mm" | sort -V | tail -n1)" = "$base" ]; then
+            echo "$base.0"
+          else
+            echo "$mm.$((p + 1))"
+          fi
+        }
+        LAST=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)
+        echo "Last release: ${LAST:-none}"
+        if [ -n "$LAST" ] && [ -z "$(git diff --name-only "$LAST" HEAD -- src docker scripts Directory.Packages.props Directory.Build.props .github/release-version)" ]; then
+          echo "Nothing shippable changed since $LAST."; exit 0
+        fi
+
+        SHA=$(git rev-parse HEAD)
+        CI=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=build-and-test" \
+          --jq '[.check_runs[] | select(.status=="completed")] | sort_by(.completed_at) | last | .conclusion // ""')
+        if [ -z "$CI" ]; then
+          echo "::notice::CI on main ($SHA) has not finished yet; releasing tomorrow."; exit 0
+        elif [ "$CI" != "success" ]; then
+          echo "::error::main ($SHA) is red (build-and-test: $CI); not releasing."
+          exit 1
+        fi
+
+        BASE=$(tr -d '[:space:]' < .github/release-version)            # e.g. 1.69
+        NEXT=$(next_version "$BASE" "${LAST#v}")
+        echo "Next release: v$NEXT ($SHA)"
+        echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+        echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+    - name: Push tag
+      if: steps.next.outputs.version != ''
+      env:
+        GH_TOKEN: ${{ steps.bot.outputs.token }}
+        BOT_SLUG: ${{ steps.bot.outputs.app-slug }}
+        VERSION: ${{ steps.next.outputs.version }}
+        SHA: ${{ steps.next.outputs.sha }}
+      run: |
+        BOT_ID=$(gh api "/users/${BOT_SLUG}%5Bbot%5D" --jq .id)
+        git config user.name  "${BOT_SLUG}[bot]"
+        git config user.email "${BOT_ID}+${BOT_SLUG}[bot]@users.noreply.github.com"
+        git tag -a "v$VERSION" "$SHA" -m "Release v$VERSION (automated nightly)"
+        git push origin "v$VERSION"

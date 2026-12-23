@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Microsoft.* / EF Core / Npgsql packages moved to 10.0.x; Serilog.AspNetCore and Serilog.Extensions.Hosting to 10.x; AspNetCore.HealthChecks.NpgSql to 9.x; Avalonia to 11.3.x.
 - **CI/release consolidated**: one tag workflow (`release.yml`) replaces three overlapping ones that raced to create the same release; it reruns the full CI, refuses tags that don't match the project version, and validates the published assets. The unused `server.tar.gz` asset is no longer published. The Windows client zip now includes `install-windows-client.ps1`/`uninstall-windows-client.ps1`. Dependabot added for NuGet, the Dockerfile and GitHub Actions. Build output (`build/`) is no longer committed.
 
+- **Fully automated update pipeline** (see `docs/GITOPS_PLAN.md`): nightly vulnerability scan against the GitHub Advisory Database and OSV.dev that pins fixed versions and opens a PR; owner branches get PRs automatically (`wip/*` excluded); PRs from the owner, Dependabot and the update bot merge automatically once every check is green; nightly automatic release when something shippable changed. Versions now come from the git tag (`.github/release-version` sets major.minor).
+- NuGet versions are managed centrally and pinned exactly in `Directory.Packages.props`; NuGet audit covers transitive packages. Dependabot runs daily. All GitHub Actions are pinned to commit SHAs.
+
 ### Security
+- Log entries no longer include raw client-supplied values (log forging), and the language cookie only stores supported values and is `Secure` over HTTPS (CodeQL findings).
 - Fixed vulnerable transitive `Tmds.DBus.Protocol` 0.20.0 (GHSA-xrw6-gwf8-vvr9) in the Linux tray/UI by moving to Avalonia 11.3 (pulls 0.21.3).
 - Pinned `Microsoft.Bcl.Cryptography` to 10.0.x in the web service (transitive via IdentityModel was 10.0.2, GHSA-jhxf-6qff-p2jg).
 

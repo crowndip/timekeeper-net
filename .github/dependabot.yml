@@ -1,29 +1,47 @@
 version: 2
+# Second source of updates next to the nightly security-scan.yml. Daily, so routine
+# updates arrive at the same cadence as security fixes; every PR goes through CI and is
+# merged automatically by auto-merge.yml when green.
 updates:
   - package-ecosystem: nuget
-    directories: ["/src/*", "/tests/*"]
+    directory: /            # Directory.Packages.props (central package management)
     schedule:
-      interval: weekly
+      interval: daily
+      time: "23:00"
+      timezone: Etc/UTC
     open-pull-requests-limit: 10
     groups:
       # One PR for routine minor/patch bumps; major versions get their own PRs.
       nuget-minor-patch:
         update-types: [minor, patch]
     ignore:
-      # Stay on the current .NET LTS major; move majors deliberately.
+      # Majors that require a TFM change (.NET 10 -> 11) are a deliberate project, tracked by
+      # the end-of-support check in security-scan.yml, not an automatic bump.
       - dependency-name: "Microsoft.*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "System.*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "Npgsql.*"
         update-types: ["version-update:semver-major"]
+      # Serilog's ASP.NET Core / hosting packages version with .NET (11.x = .NET 11).
+      - dependency-name: "Serilog.AspNetCore"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Serilog.Extensions.Hosting"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /docker
     schedule:
-      interval: weekly
+      interval: daily
+    ignore:
+      # .NET major = TFM change; Dependabot names these images "dotnet/sdk", "dotnet/aspnet".
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
+    groups:
+      actions:
+        patterns: ["*"]

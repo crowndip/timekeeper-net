@@ -74,7 +74,7 @@ public class ClientController : ControllerBase
                 // Two computers (or two startups of the same client) racing to register the
                 // same brand-new MachineId at once: re-query for the row the other request
                 // just created instead of surfacing a 500.
-                _logger.LogInformation(ex, "Concurrent registration race for MachineId '{MachineId}', re-querying", request.MachineId);
+                _logger.LogInformation(ex, "Concurrent registration race for MachineId '{MachineId}', re-querying", LogSanitizer.Clean(request.MachineId));
                 _context.Entry(computer).State = EntityState.Detached;
 
                 computer = await _context.Computers.FirstOrDefaultAsync(c => c.MachineId == request.MachineId);
@@ -260,7 +260,7 @@ public class ClientController : ControllerBase
                 foreach (var entry in _context.ChangeTracker.Entries().ToList())
                     entry.State = EntityState.Detached;
 
-                _logger.LogInformation(ex, "Serialization failure recording usage for computer {ComputerId}, retrying", request.ComputerId);
+                _logger.LogInformation(ex, "Serialization failure recording usage for computer {ComputerId}, retrying", LogSanitizer.Clean(request.ComputerId));
             }
             // If the retry also fails, the exception is not caught here and propagates --
             // the client already treats a 500 as "offline this tick" and retries next tick,

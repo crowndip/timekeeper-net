@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup>
+    <!-- Real versions come from the git tag: release.yml and the GitOps image build pass
+         -p:Version=x.y.z. Local and CI builds are recognisably "dev". -->
+    <Version>0.0.0-dev</Version>
+
+    <!-- Reproducibility comes from Directory.Packages.props: every direct package is pinned
+         to an exact version and NuGet resolves transitive packages to the lowest version
+         that satisfies them, so the graph is deterministic. Committed packages.lock.json
+         files are deliberately NOT used: they record SDK-implicit packages whose version
+         changes with every SDK patch, which would break every locked restore (and block all
+         automated updates) each month. security-scan.yml generates lock files on the fly
+         only so OSV-Scanner can read the full graph. -->
+
+    <!-- Audit direct AND transitive packages against the GitHub Advisory Database on
+         every restore. Kept as warnings (not errors): a vulnerability with no fix yet must
+         not block every other automated update; security-scan.yml handles and alerts. -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+  </PropertyGroup>
+</Project>

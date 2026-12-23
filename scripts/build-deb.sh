@@ -16,7 +16,7 @@ mkdir -p "$PACKAGE_DIR"
 # Build the client
 echo "Building client..."
 dotnet publish ../src/ParentalControl.Client/ParentalControl.Client.csproj \
-    -c Release -r linux-x64 --self-contained \
+    -c Release -r linux-x64 --self-contained -p:Version="${VERSION}" \
     -o "${PACKAGE_DIR}/opt/parental-control"
 
 # Create package structure
