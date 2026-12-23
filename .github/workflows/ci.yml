@@ -48,6 +48,25 @@ jobs:
             --logger "trx;LogFileName=test-results.trx"
         done
 
+    # Guard against a silently empty test run (e.g. a runner/adapter upgrade that no longer
+    # discovers tests): `dotnet test` exits 0 when it runs nothing, which would let
+    # auto-merge ship untested changes.
+    - name: Every test project actually ran tests
+      run: |
+        python3 - <<'PY'
+        import glob, re, sys
+        files = glob.glob("tests/*/TestResults/test-results.trx")
+        bad = []
+        for f in files:
+            m = re.search(r'<Counters[^>]*\btotal="(\d+)"[^>]*\bexecuted="(\d+)"', open(f, encoding="utf-8").read())
+            total, executed = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+            print(f"{f}: total={total} executed={executed}")
+            if executed == 0:
+                bad.append(f)
+        if len(files) < 4 or bad:
+            sys.exit(f"::error::Expected 4 test result files with executed tests; got {len(files)} files, empty: {bad}")
+        PY
+
     - name: Publish Test Results
       uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
       if: always()
@@ -58,3 +77,35 @@ jobs:
     # Validates the Dockerfile still builds; the image itself is not published here.
     - name: Docker build check
       run: docker build -f docker/Dockerfile.webservice -t parental-control-webservice:ci .
+
+    # The image must actually start and report healthy against a real Postgres. Catches
+    # what a build can't: e.g. a base-image bump to a runtime the app can't run on.
+    - name: Smoke test image against real Postgres
+      run: |
+        set -euo pipefail
+        docker network create smoke
+        docker run -d --name db --network smoke \
+          -e POSTGRES_DB=parental_control -e POSTGRES_USER=pcadmin -e POSTGRES_PASSWORD=smoke \
+          postgres:16-alpine
+        for i in $(seq 60); do docker exec db pg_isready -U pcadmin -q && break; sleep 1; done
+        docker run -d --name web --network smoke -p 8080:80 \
+          -e ASPNETCORE_URLS=http://+:80 \
+          -e "ConnectionStrings__DefaultConnection=Host=db;Database=parental_control;Username=pcadmin;Password=smoke" \
+          -e AdminPassword=smoke -e LimitAdministratorPassword=smoke \
+          parental-control-webservice:ci
+        ok=""
+        for i in $(seq 60); do
+          if curl -fsS http://localhost:8080/health; then ok=1; break; fi
+          sleep 2
+        done
+        echo
+        if [ -z "$ok" ]; then
+          echo "::error::Image did not become healthy"; docker logs web; exit 1
+        fi
+        code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)
+        echo "GET / -> $code"
+        if [ "$code" -ge 500 ]; then docker logs web; exit 1; fi
+
+    - name: Smoke test cleanup
+      if: always()
+      run: docker rm -f web db >/dev/null 2>&1 || true

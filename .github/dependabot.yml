@@ -23,13 +23,19 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "Npgsql.*"
         update-types: ["version-update:semver-major"]
+      # Serilog's ASP.NET Core / hosting packages version with .NET (11.x = .NET 11).
+      - dependency-name: "Serilog.AspNetCore"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Serilog.Extensions.Hosting"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /docker
     schedule:
       interval: daily
     ignore:
-      - dependency-name: "mcr.microsoft.com/dotnet/*"
+      # .NET major = TFM change; Dependabot names these images "dotnet/sdk", "dotnet/aspnet".
+      - dependency-name: "dotnet/*"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
