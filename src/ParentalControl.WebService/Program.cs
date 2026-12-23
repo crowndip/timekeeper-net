@@ -80,7 +80,6 @@ try
     using (var scope = app.Services.CreateScope())
     {
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var dbInit = scope.ServiceProvider.GetRequiredService<IDatabaseInitializationService>();
         try
         {
             var canConnect = await db.Database.CanConnectAsync();
@@ -91,15 +90,22 @@ try
             }
             else
             {
-                var isInitialized = await dbInit.IsDatabaseInitializedAsync();
-                if (!isInitialized)
+                // An existing installation (any migration already applied) is upgraded
+                // automatically, so a release that adds a migration needs no human action.
+                // Only a completely empty database waits for the explicit /setup step.
+                // (IsDatabaseInitializedAsync() is false while migrations are pending, so it
+                // must not gate this -- that left upgraded servers stuck on "visit /setup".)
+                var applied = await db.Database.GetAppliedMigrationsAsync();
+                if (!applied.Any())
                 {
                     Log.Warning("Database not initialized. Visit /setup to initialize.");
                 }
                 else
                 {
+                    var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
                     await db.Database.MigrateAsync();
-                    Log.Information("Database migrations applied successfully");
+                    Log.Information("Database migrations applied successfully ({PendingCount} pending: {Pending})",
+                        pending.Count, string.Join(", ", pending));
                 }
             }
         }
